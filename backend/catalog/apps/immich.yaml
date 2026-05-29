@@ -1,0 +1,18 @@
+id: immich
+name: Immich
+tagline: Self-hosted photo and video backup
+category: Media
+icon: /api/v1/catalog/assets/icons/immich.svg
+featured: true
+featured_order: 1
+default_subdomain: photos
+exposed_port: 2283
+env_schema:
+  - key: TZ
+    default: Europe/Berlin
+    required: false
+compose: |
+  services:
+    immich:
+      image: ghcr.io/immich-app/immich-server:latest
+      restart: unless-stopped

@@ -1,0 +1,1403 @@
+openapi: 3.0.3
+info:
+  title: StackOS API
+  version: 0.1.0-mvp
+  description: |
+    MVP-API für StackOS — Docker-Compose-Stacks auf einem VPS mit Traefik/Let's Encrypt.
+
+    **Basis:** `/api/v1`  
+    **Fehler:** RFC 7807 (`application/problem+json`)  
+    **Auth:** JWT in HttpOnly-Cookie (optional `Authorization: Bearer` für Tools)  
+    **Realtime:** SSE (`/events`, Job-/Metrik-Streams); WebSocket nur Terminal
+
+    Kanonisch für Implementierung; Übersicht in [architecture.md](../architecture.md) §8.
+
+servers:
+  - url: https://api.example.com/api/v1
+    description: Dedizierte API-Subdomain
+  - url: https://panel.example.com/api/v1
+    description: API hinter Panel-Host (Alternative)
+
+tags:
+  - name: auth
+  - name: catalog
+  - name: stacks
+  - name: containers
+  - name: jobs
+  - name: metrics
+  - name: terminal
+  - name: events
+  - name: system
+
+paths:
+  /health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      summary: Liveness (ohne Auth)
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /openapi.json:
+    get:
+      tags: [system]
+      operationId: getOpenApiSpec
+      summary: Maschinenlesbare API-Spec (dieses Dokument)
+      security: []
+      responses:
+        "200":
+          description: OpenAPI 3.0 JSON
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /version:
+    get:
+      tags: [system]
+      operationId: getVersion
+      summary: Build- und Runtime-Info
+      security: []
+      responses:
+        "200":
+          description: Versions- und Runtime-Informationen
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionInfo"
+
+  /auth/status:
+    get:
+      tags: [auth]
+      operationId: getAuthStatus
+      summary: Initialisierungsstatus
+      security: []
+      responses:
+        "200":
+          description: Initialisierungs- und Versionsstatus
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthStatus"
+
+  /auth/setup:
+    post:
+      tags: [auth]
+      operationId: postAuthSetup
+      summary: Erst-Setup (Admin + Hauptdomain)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthSetupRequest"
+      responses:
+        "201":
+          description: System initialisiert, Session gesetzt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSetupResponse"
+        "409":
+          $ref: "#/components/responses/AlreadyInitialized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: postAuthLogin
+      summary: Login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+      responses:
+        "200":
+          description: Session-Cookies gesetzt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: postAuthLogout
+      summary: Session beenden
+      responses:
+        "204":
+          description: Logged out
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      operationId: postAuthRefresh
+      summary: Access-Token erneuern (Refresh-Cookie)
+      responses:
+        "200":
+          description: Neue Tokens
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /auth/me:
+    get:
+      tags: [auth]
+      operationId: getAuthMe
+      summary: Aktueller Benutzer
+      responses:
+        "200":
+          description: Aktueller authentifizierter Benutzer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [auth]
+      operationId: patchAuthMe
+      summary: Profil / Passwort ändern
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateProfileRequest"
+      responses:
+        "200":
+          description: Profil aktualisiert
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /settings:
+    get:
+      tags: [system]
+      operationId: getSettings
+      summary: Globale Panel-Einstellungen
+      responses:
+        "200":
+          description: Globale Einstellungen
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Settings"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      tags: [system]
+      operationId: patchSettings
+      summary: Einstellungen ändern (Admin)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SettingsPatch"
+      responses:
+        "200":
+          description: Einstellungen aktualisiert
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Settings"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /catalog/apps:
+    get:
+      tags: [catalog]
+      summary: App-Katalog (Store-Grid)
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/CategoryQuery"
+        - $ref: "#/components/parameters/SearchQuery"
+        - name: featured
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Katalog-Apps
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CatalogAppSummary"
+
+  /catalog/assets/{path}:
+    get:
+      tags: [catalog]
+      summary: Katalog-Asset (Icon, Bild)
+      security: []
+      parameters:
+        - name: path
+          in: path
+          required: true
+          schema:
+            type: string
+            example: icons/immich.svg
+      responses:
+        "200":
+          description: Asset-Datei
+          content:
+            image/svg+xml:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /catalog/featured:
+    get:
+      tags: [catalog]
+      summary: Featured-Apps für Karussell
+      security: []
+      responses:
+        "200":
+          description: Featured-Apps
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CatalogAppSummary"
+
+  /catalog/categories:
+    get:
+      tags: [catalog]
+      summary: Kategorien mit Anzahl
+      security: []
+      responses:
+        "200":
+          description: Katalog-Kategorien
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CatalogCategory"
+
+  /catalog/apps/{catalogId}:
+    get:
+      tags: [catalog]
+      summary: Katalog-Detail (env_schema, compose)
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/CatalogId"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CatalogAppDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /stacks:
+    get:
+      tags: [stacks]
+      summary: Installierte Stacks / Apps
+      parameters:
+        - name: source
+          in: query
+          schema:
+            type: string
+            enum: [catalog, custom]
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/StackStatus"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/StackSummary"
+    post:
+      tags: [stacks]
+      summary: Stack installieren (async Job)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateStackRequest"
+      responses:
+        "202":
+          description: Deploy gestartet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateStackResponse"
+        "409":
+          $ref: "#/components/responses/DomainConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /stacks/{stackId}:
+    get:
+      tags: [stacks]
+      summary: Stack-Detail
+      parameters:
+        - $ref: "#/components/parameters/StackId"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stack"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [stacks]
+      operationId: patchStack
+      summary: Metadaten / Env aktualisieren
+      parameters:
+        - $ref: "#/components/parameters/StackId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatchStackRequest"
+      responses:
+        "200":
+          description: Stack aktualisiert (ohne Redeploy)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stack"
+        "202":
+          description: Redeploy als Job gestartet (redeploy true)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/DomainConflict"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+    delete:
+      tags: [stacks]
+      summary: Stack entfernen
+      parameters:
+        - $ref: "#/components/parameters/StackId"
+        - name: volumes
+          in: query
+          schema:
+            type: string
+            enum: [keep, delete]
+            default: keep
+      responses:
+        "204":
+          description: Gelöscht
+
+  /stacks/{stackId}/actions/{action}:
+    post:
+      tags: [stacks]
+      summary: Stack-Lifecycle-Aktion
+      parameters:
+        - $ref: "#/components/parameters/StackId"
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [up, down, restart, redeploy]
+      responses:
+        "202":
+          description: Aktion als Job gestartet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+
+  /stacks/{stackId}/compose:
+    get:
+      tags: [stacks]
+      summary: Compose-YAML (effektiv, inkl. Labels)
+      parameters:
+        - $ref: "#/components/parameters/StackId"
+      responses:
+        "200":
+          content:
+            text/yaml:
+              schema:
+                type: string
+    put:
+      tags: [stacks]
+      summary: Compose ersetzen
+      parameters:
+        - $ref: "#/components/parameters/StackId"
+        - name: redeploy
+          in: query
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          text/yaml:
+            schema:
+              type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stack"
+        "202":
+          description: Redeploy als Job gestartet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /containers:
+    get:
+      tags: [containers]
+      summary: Container-Liste
+      parameters:
+        - name: managed
+          in: query
+          schema:
+            type: boolean
+        - name: exposed
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Container"
+
+  /containers/{containerId}:
+    get:
+      tags: [containers]
+      summary: Container-Inspect (gekürzt)
+      parameters:
+        - $ref: "#/components/parameters/ContainerId"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContainerDetail"
+
+  /containers/{containerId}/actions/{action}:
+    post:
+      tags: [containers]
+      summary: Container-Aktion
+      parameters:
+        - $ref: "#/components/parameters/ContainerId"
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [start, stop, restart, remove]
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+
+  /containers/{containerId}/logs:
+    get:
+      tags: [containers]
+      summary: Log-Snapshot
+      parameters:
+        - $ref: "#/components/parameters/ContainerId"
+        - name: tail
+          in: query
+          schema:
+            type: integer
+            default: 200
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /containers/{containerId}/logs/stream:
+    get:
+      tags: [containers]
+      summary: Log-Stream (SSE)
+      parameters:
+        - $ref: "#/components/parameters/ContainerId"
+      responses:
+        "200":
+          description: text/event-stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /jobs:
+    get:
+      tags: [jobs]
+      summary: Jobs (Karussell)
+      parameters:
+        - name: status
+          in: query
+          description: Komma-getrennt, z.B. running,failed
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 10
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Job"
+
+  /jobs/{jobId}:
+    get:
+      tags: [jobs]
+      summary: Job-Detail inkl. Log
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobDetail"
+
+  /jobs/{jobId}/events:
+    get:
+      tags: [jobs]
+      summary: Job-Fortschritt (SSE)
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+      responses:
+        "200":
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /metrics/host:
+    get:
+      tags: [metrics]
+      summary: Host-Metriken (Snapshot)
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostMetrics"
+
+  /metrics/host/stream:
+    get:
+      tags: [metrics]
+      summary: Host-Metriken (SSE, ~5s)
+      responses:
+        "200":
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /events:
+    get:
+      tags: [events]
+      summary: Globaler Event-Multiplex (SSE)
+      description: |
+        Events: `job.updated`, `stack.updated`, `container.updated`, `metrics.host`
+      responses:
+        "200":
+          content:
+            text/event-stream:
+              schema:
+                type: string
+
+  /terminal/sessions:
+    post:
+      tags: [terminal]
+      summary: Terminal-Session (kurzlebiges WS-Token)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TerminalSessionRequest"
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TerminalSession"
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: access_token
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    CatalogId:
+      name: catalogId
+      in: path
+      required: true
+      schema:
+        type: string
+    StackId:
+      name: stackId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ContainerId:
+      name: containerId
+      in: path
+      required: true
+      schema:
+        type: string
+    JobId:
+      name: jobId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    CategoryQuery:
+      name: category
+      in: query
+      schema:
+        type: string
+    SearchQuery:
+      name: q
+      in: query
+      schema:
+        type: string
+
+  responses:
+    Unauthorized:
+      description: Nicht authentifiziert
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: https://stackos/errors/unauthorized
+            title: Unauthorized
+            status: 401
+            detail: Missing or invalid authentication token
+    Forbidden:
+      description: Keine Berechtigung
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: https://stackos/errors/forbidden
+            title: Forbidden
+            status: 403
+            detail: Insufficient permissions
+    NotFound:
+      description: Ressource nicht gefunden
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: https://stackos/errors/not-found
+            title: Not Found
+            status: 404
+            detail: Resource not found
+    AlreadyInitialized:
+      description: Setup bereits durchgeführt
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: https://stackos/errors/already-initialized
+            title: Already Initialized
+            status: 409
+            detail: System is already initialized. Setup is only allowed once.
+    DomainConflict:
+      description: Subdomain bereits vergeben
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: https://stackos/errors/domain-conflict
+            title: Domain already in use
+            status: 409
+            detail: Subdomain 'photos' is already assigned to stack 'immich'.
+    ValidationError:
+      description: Validierungsfehler (Request-Body, Query, YAML)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/ValidationProblem"
+          example:
+            type: https://stackos/errors/validation
+            title: Validation failed
+            status: 422
+            detail: Invalid compose YAML
+            errors:
+              - field: compose_yaml
+                message: "services: must not be empty"
+
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+
+    ValidationProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          properties:
+            errors:
+              type: array
+              items:
+                $ref: "#/components/schemas/FieldError"
+
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          description: JSON-Pointer oder Feldname, z.B. subdomain
+        message:
+          type: string
+
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+
+    VersionInfo:
+      type: object
+      properties:
+        version:
+          type: string
+        commit:
+          type: string
+        docker_version:
+          type: string
+
+    AuthStatus:
+      type: object
+      required: [initialized]
+      properties:
+        initialized:
+          type: boolean
+        version:
+          type: string
+
+    AuthSetupRequest:
+      type: object
+      required: [email, password, main_domain, panel_subdomain]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 12
+        name:
+          type: string
+        main_domain:
+          type: string
+          description: z.B. example.com (Wildcard *.example.com → VPS)
+          example: example.com
+        panel_subdomain:
+          type: string
+          default: panel
+          example: panel
+
+    AuthSetupResponse:
+      type: object
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        panel_url:
+          type: string
+          format: uri
+          example: https://panel.example.com
+        main_domain:
+          type: string
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+
+    User:
+      type: object
+      required: [id, email, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+          enum: [admin]
+
+    UpdateProfileRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        current_password:
+          type: string
+        new_password:
+          type: string
+          minLength: 12
+
+    Settings:
+      type: object
+      properties:
+        main_domain:
+          type: string
+        panel_subdomain:
+          type: string
+        panel_url:
+          type: string
+          format: uri
+        traefik_network:
+          type: string
+        cert_resolver:
+          type: string
+
+    SettingsPatch:
+      type: object
+      properties:
+        main_domain:
+          type: string
+        panel_subdomain:
+          type: string
+        cert_resolver:
+          type: string
+
+    EnvSchemaField:
+      type: object
+      required: [key]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [string, number, boolean, secret]
+          default: string
+        default:
+          oneOf:
+            - type: string
+            - type: number
+            - type: boolean
+        required:
+          type: boolean
+          default: false
+
+    CatalogAppSummary:
+      type: object
+      required: [id, name, category]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        tagline:
+          type: string
+        category:
+          type: string
+        icon_url:
+          type: string
+        featured:
+          type: boolean
+        featured_order:
+          type: integer
+
+    CatalogAppDetail:
+      allOf:
+        - $ref: "#/components/schemas/CatalogAppSummary"
+        - type: object
+          properties:
+            default_subdomain:
+              type: string
+              example: photos
+            exposed_port:
+              type: integer
+            env_schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/EnvSchemaField"
+            compose_yaml:
+              type: string
+              description: Compose-Template (nur Admin / Setup)
+
+    CatalogCategory:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        count:
+          type: integer
+
+    StackStatus:
+      type: string
+      enum: [pending, deploying, running, partial, stopped, error]
+
+    StackService:
+      type: object
+      properties:
+        name:
+          type: string
+        state:
+          type: string
+        image:
+          type: string
+        container_id:
+          type: string
+        public_url:
+          type: string
+          format: uri
+
+    StackSummary:
+      type: object
+      required: [id, name, status, subdomain, url]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+        source:
+          type: string
+          enum: [catalog, custom]
+        catalog_id:
+          type: string
+          nullable: true
+        status:
+          $ref: "#/components/schemas/StackStatus"
+        subdomain:
+          type: string
+        url:
+          type: string
+          format: uri
+        icon_url:
+          type: string
+
+    Stack:
+      allOf:
+        - $ref: "#/components/schemas/StackSummary"
+        - type: object
+          properties:
+            status_detail:
+              type: string
+              description: Menschenlesbarer Detailstatus, z.B. "2/3 services healthy"
+            created_at:
+              type: string
+              format: date-time
+            updated_at:
+              type: string
+              format: date-time
+            env:
+              type: object
+              additionalProperties:
+                type: string
+              description: Maskierte Secrets als "***"
+            services:
+              type: array
+              items:
+                $ref: "#/components/schemas/StackService"
+
+    ExposedService:
+      type: object
+      required: [service, port]
+      properties:
+        service:
+          type: string
+          description: Name des Service im Compose-File
+        port:
+          type: integer
+          description: Container-interner Port, der exponiert werden soll (z.B. 80 bei nginx)
+        public:
+          type: boolean
+          default: true
+
+    CreateStackRequest:
+      oneOf:
+        - $ref: "#/components/schemas/CreateStackFromCatalog"
+        - $ref: "#/components/schemas/CreateStackCustom"
+      discriminator:
+        propertyName: source
+        mapping:
+          catalog: "#/components/schemas/CreateStackFromCatalog"
+          custom: "#/components/schemas/CreateStackCustom"
+
+    CreateStackFromCatalog:
+      type: object
+      required: [source, catalog_id, subdomain]
+      properties:
+        source:
+          type: string
+          enum: [catalog]
+        catalog_id:
+          type: string
+        name:
+          type: string
+        subdomain:
+          type: string
+          pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        env:
+          type: object
+          additionalProperties:
+            type: string
+
+    CreateStackCustom:
+      type: object
+      required: [source, name, subdomain, compose_yaml]
+      properties:
+        source:
+          type: string
+          enum: [custom]
+        name:
+          type: string
+        subdomain:
+          type: string
+          pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        compose_yaml:
+          type: string
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        exposed_services:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExposedService"
+
+    CreateStackResponse:
+      type: object
+      required: [stack, job]
+      properties:
+        stack:
+          $ref: "#/components/schemas/Stack"
+        job:
+          $ref: "#/components/schemas/Job"
+
+    PatchStackRequest:
+      type: object
+      properties:
+        name:
+          type: string
+        subdomain:
+          type: string
+          pattern: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        env:
+          type: object
+          additionalProperties:
+            type: string
+        redeploy:
+          type: boolean
+          default: false
+          description: Bei `true` Env-Änderungen anwenden und Stack neu deployen (async Job)
+
+    Container:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        image:
+          type: string
+        state:
+          type: string
+        managed:
+          type: boolean
+        stack_id:
+          type: string
+          format: uuid
+          nullable: true
+        exposed_url:
+          type: string
+          format: uri
+        icon:
+          type: string
+
+    ContainerDetail:
+      allOf:
+        - $ref: "#/components/schemas/Container"
+        - type: object
+          properties:
+            labels:
+              type: object
+              additionalProperties:
+                type: string
+            created_at:
+              type: string
+              format: date-time
+
+    JobStatus:
+      type: string
+      enum: [queued, running, succeeded, failed, cancelled]
+
+    JobPhase:
+      type: string
+      enum:
+        - validating
+        - writing_files
+        - pulling_images
+        - creating
+        - waiting_healthy
+        - done
+        - failed
+
+    Job:
+      type: object
+      required: [id, type, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [stack_deploy, stack_action, image_pull]
+        stack_id:
+          type: string
+          format: uuid
+        stack_name:
+          type: string
+        status:
+          $ref: "#/components/schemas/JobStatus"
+        progress:
+          type: integer
+          minimum: 0
+          maximum: 100
+        phase:
+          $ref: "#/components/schemas/JobPhase"
+        message:
+          type: string
+        error:
+          type: string
+          nullable: true
+        started_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+
+    JobDetail:
+      allOf:
+        - $ref: "#/components/schemas/Job"
+        - type: object
+          properties:
+            log_lines:
+              type: array
+              items:
+                type: string
+
+    HostMetrics:
+      type: object
+      required: [cpu_percent]
+      properties:
+        cpu_percent:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: |
+            CPU-Auslastung normalisiert auf 0–100 für Dashboard-Ringe.
+            Berechnung: `(Summe Kerne-Auslastung / cpu_cores)`, gecappt bei 100.
+        cpu_cores:
+          type: integer
+          minimum: 1
+          description: Anzahl logischer CPU-Kerne (für Tooltip / Detailansicht)
+        cpu_temp_c:
+          type: number
+          nullable: true
+        memory_used_bytes:
+          type: integer
+        memory_total_bytes:
+          type: integer
+        disk_used_bytes:
+          type: integer
+        disk_total_bytes:
+          type: integer
+        disk_status:
+          type: string
+          enum: [healthy, warning, critical]
+        uptime_seconds:
+          type: integer
+
+    TerminalSessionRequest:
+      type: object
+      required: [target_type, container_id]
+      properties:
+        target_type:
+          type: string
+          enum: [container]
+        container_id:
+          type: string
+        shell:
+          type: string
+          default: /bin/sh
+        cols:
+          type: integer
+          default: 120
+        rows:
+          type: integer
+          default: 30
+
+    TerminalSession:
+      type: object
+      properties:
+        session_id:
+          type: string
+          format: uuid
+        ws_url:
+          type: string
+          description: Relativ oder absolut, z.B. /ws/terminal?token=...
+        expires_at:
+          type: string
+          format: date-time
+
+    SseEvent:
+      type: object
+      description: |
+        SSE-Event. Server sendet `event: <type>` und `data: <JSON>` pro Zeile.
+
+        | Event-Typ         | data-Schema          |
+        |-------------------|----------------------|
+        | `job.updated`     | `Job`                |
+        | `stack.updated`   | `StackSummary`       |
+        | `container.updated` | `Container`        |
+        | `metrics.host`    | `HostMetrics`        |
+
+        Beispiel:
+          event: metrics.host
+          data: {"cpu_percent":19,"cpu_cores":4,"memory_used_bytes":6200000000}
+      properties:
+        event:
+          type: string
+          enum:
+            - job.updated
+            - stack.updated
+            - container.updated
+            - metrics.host
+        data:
+          type: object
+          description: Payload – Schema ergibt sich aus `event` (siehe Tabelle oben)
+
+security:
+  - cookieAuth: []
+  - bearerAuth: []
